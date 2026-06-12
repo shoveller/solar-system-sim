@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>태양계 시뮬레이션</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #01010a; }
+  canvas { display: block; }
+
+  #labels {
+    position: fixed; inset: 0;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .planet-label {
+    color: rgba(255, 255, 255, 0.78);
+    font-family: 'Segoe UI', sans-serif;
+    font-size: 12px;
+    text-shadow: 0 0 6px rgba(0, 0, 0, 0.9);
+    pointer-events: none;
+    user-select: none;
+  }
+
+  #title {
+    position: fixed; top: 16px; left: 20px; z-index: 2;
+    color: rgba(255, 255, 255, 0.85);
+    font-family: 'Segoe UI', sans-serif;
+    pointer-events: none; user-select: none;
+  }
+  #title h1 { font-size: 18px; font-weight: 600; letter-spacing: 0.06em; }
+  #title p { font-size: 11px; color: rgba(255, 255, 255, 0.45); margin-top: 2px; }
+
+  #hint {
+    position: fixed; bottom: 20px; left: 20px; z-index: 2;
+    color: rgba(255, 255, 255, 0.6);
+    font-family: 'Segoe UI', sans-serif;
+    font-size: 12.5px;
+    background: rgba(10, 12, 30, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    padding: 8px 14px;
+    pointer-events: none; user-select: none;
+    animation: hintFade 7s ease forwards;
+  }
+  @keyframes hintFade {
+    0%, 75% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  #info-panel {
+    position: fixed; top: 50%; right: 24px; z-index: 3;
+    width: 280px;
+    transform: translate(calc(100% + 48px), -50%);
+    transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    background: rgba(13, 16, 38, 0.82);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(140, 160, 255, 0.22);
+    border-radius: 14px;
+    padding: 20px 22px;
+    color: #e8eaf6;
+    font-family: 'Segoe UI', sans-serif;
+  }
+  #info-panel.open { transform: translate(0, -50%); }
+  #info-panel h2 { font-size: 20px; font-weight: 600; }
+  #info-panel .eng { font-size: 12px; color: rgba(255, 255, 255, 0.45); margin-bottom: 14px; }
+  #info-panel .row {
+    display: flex; justify-content: space-between; gap: 12px;
+    font-size: 12.5px; padding: 5px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  #info-panel .row .k { color: rgba(255, 255, 255, 0.5); white-space: nowrap; }
+  #info-panel .row .v { text-align: right; }
+  #info-panel .fact {
+    margin-top: 14px; font-size: 12.5px; line-height: 1.55;
+    color: #ffd9a0;
+  }
+  #info-panel .close-hint {
+    margin-top: 12px; font-size: 11px; color: rgba(255, 255, 255, 0.35);
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/",
+    "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.19/+esm"
+  }
+}
+</script>
+</head>
+<body>
+<div id="title">
+  <h1>태양계 시뮬레이션</h1>
+  <p>Solar System Simulation</p>
+</div>
+<div id="hint">🖱️ 드래그 회전 · 스크롤 줌 · 행성 클릭하면 정보 표시</div>
+<div id="info-panel">
+  <h2 id="ip-name"></h2>
+  <div class="eng" id="ip-eng"></div>
+  <div class="row"><span class="k">지름</span><span class="v" id="ip-diameter"></span></div>
+  <div class="row"><span class="k" id="ip-dist-label">태양까지 거리</span><span class="v" id="ip-dist"></span></div>
+  <div class="row"><span class="k">공전 주기</span><span class="v" id="ip-orbit"></span></div>
+  <div class="row"><span class="k">자전 주기</span><span class="v" id="ip-rot"></span></div>
+  <div class="fact" id="ip-fact"></div>
+  <div class="close-hint">ESC 또는 배경 클릭으로 닫기</div>
+</div>
+<div id="labels"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import GUI from 'lil-gui';
+
+const TWO_PI = Math.PI * 2;
+const TEX_BASE = 'https://cdn.jsdelivr.net/gh/jeromeetienne/threex.planets/images/';
+// 자전은 실제 비율 그대로 쓰면 너무 빨라 어지러우므로 전체를 동일 비율로 늦춤 (행성 간 상대비는 유지)
+const ROT_SLOW = 0.08;
+
+// ───────────────────────── 천체 데이터 ─────────────────────────
+// radius/orbitRadius는 시각적 압축 스케일, orbitPeriod/rotationPeriod는 실제 일(day) 단위
+const PLANETS = [
+  { name: 'Mercury', korName: '수성',  tex: 'mercurymap.jpg', fallback: '#9c8e84',
+    radius: 0.75, orbitRadius: 12, orbitPeriod: 88,    rotationPeriod: 58.6,  tilt: 0.03,
+    diameter: '4,879 km',   dist: '5,790만 km',       orbitTxt: '88일',   rotTxt: '58.6일',
+    fact: '태양에 가장 가깝지만 가장 뜨거운 행성은 아니에요. 대기가 거의 없어 열을 붙잡아 두지 못하거든요.' },
+  { name: 'Venus',   korName: '금성',  tex: 'venusmap.jpg',   fallback: '#d8a763',
+    radius: 1.15, orbitRadius: 17, orbitPeriod: 224.7, rotationPeriod: -243,  tilt: 2.6,
+    diameter: '12,104 km',  dist: '1억 820만 km',     orbitTxt: '225일',  rotTxt: '243일 (역방향)',
+    fact: '표면 온도 약 465°C — 태양계에서 가장 뜨거운 행성이에요. 게다가 다른 행성과 반대로 자전해요!' },
+  { name: 'Earth',   korName: '지구',  tex: 'earthmap1k.jpg', fallback: '#4f7bd9',
+    radius: 1.2,  orbitRadius: 23, orbitPeriod: 365.25, rotationPeriod: 1.0,  tilt: 23.4,
+    diameter: '12,756 km',  dist: '1억 4,960만 km',   orbitTxt: '365.25일', rotTxt: '23.9시간',
+    fact: '지금까지 생명체가 확인된 유일한 행성이에요.' },
+  { name: 'Mars',    korName: '화성',  tex: 'marsmap1k.jpg',  fallback: '#c1572f',
+    radius: 0.9,  orbitRadius: 29, orbitPeriod: 687,   rotationPeriod: 1.03,  tilt: 25.2,
+    diameter: '6,792 km',   dist: '2억 2,790만 km',   orbitTxt: '687일',  rotTxt: '24.6시간',
+    fact: '태양계에서 가장 큰 화산, 올림푸스 몬스(높이 약 21km)가 있어요. 에베레스트의 2.4배!' },
+  { name: 'Jupiter', korName: '목성',  tex: 'jupitermap.jpg', fallback: '#c9a37c',
+    radius: 4.0,  orbitRadius: 40, orbitPeriod: 4333,  rotationPeriod: 0.41,  tilt: 3.1,
+    diameter: '142,984 km', dist: '7억 7,850만 km',   orbitTxt: '11.9년', rotTxt: '9.9시간',
+    fact: '나머지 모든 행성을 합친 것보다 2.5배 무거워요. 대적점(붉은 점)은 지구보다 큰 폭풍이에요.' },
+  { name: 'Saturn',  korName: '토성',  tex: 'saturnmap.jpg',  fallback: '#e0c98f',
+    radius: 3.6,  orbitRadius: 53, orbitPeriod: 10759, rotationPeriod: 0.44,  tilt: 26.7, hasRing: true,
+    diameter: '120,536 km', dist: '14억 3,200만 km',  orbitTxt: '29.4년', rotTxt: '10.7시간',
+    fact: '밀도가 물보다 낮아서, 토성이 들어갈 만큼 큰 바다가 있다면 물에 뜰 수 있어요.' },
+  { name: 'Uranus',  korName: '천왕성', tex: 'uranusmap.jpg', fallback: '#8fd1d6',
+    radius: 2.4,  orbitRadius: 64, orbitPeriod: 30687, rotationPeriod: -0.72, tilt: 97.8,
+    diameter: '51,118 km',  dist: '28억 6,700만 km',  orbitTxt: '84년',   rotTxt: '17.2시간 (역방향)',
+    fact: '자전축이 97.8° 기울어져, 옆으로 완전히 누운 채 데굴데굴 굴러가듯 공전해요.' },
+  { name: 'Neptune', korName: '해왕성', tex: 'neptunemap.jpg', fallback: '#4666e0',
+    radius: 2.3,  orbitRadius: 74, orbitPeriod: 60190, rotationPeriod: 0.67,  tilt: 28.3,
+    diameter: '49,528 km',  dist: '45억 1,500만 km',  orbitTxt: '165년',  rotTxt: '16.1시간',
+    fact: '시속 2,100km — 태양계에서 가장 빠른 바람이 부는 행성이에요.' },
+];
+
+const SUN_INFO = {
+  korName: '태양', name: 'Sun',
+  diameter: '1,392,700 km', dist: '—', orbitTxt: '—', rotTxt: '약 27일',
+  fact: '태양계 전체 질량의 99.86%를 혼자 차지하고 있어요.'
+};
+const MOON_INFO = {
+  korName: '달', name: 'Moon', distLabel: '지구까지 거리',
+  diameter: '3,475 km', dist: '38만 4,400 km', orbitTxt: '27.3일', rotTxt: '27.3일 (동주기 자전)',
+  fact: '매년 지구에서 약 3.8cm씩 멀어지고 있어요.'
+};
+
+// ───────────────────────── 기본 셋업 ─────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+const labelRenderer = new CSS2DRenderer({ element: document.getElementById('labels') });
+labelRenderer.setSize(window.innerWidth, window.innerHeight);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#01010a');
+
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 2000);
+camera.position.set(0, 50, 110);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.05;
+controls.minDistance = 4;
+controls.maxDistance = 300;
+
+const sunLight = new THREE.PointLight(0xffffff, 1.7, 0, 0);
+scene.add(sunLight);
+scene.add(new THREE.AmbientLight(0xffffff, 0.12));
+
+// ───────────────────────── 텍스처 ─────────────────────────
+const texLoader = new THREE.TextureLoader();
+function loadTex(file, material, fallbackColor) {
+  texLoader.load(
+    TEX_BASE + file,
+    tex => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      material.map = tex;
+      material.needsUpdate = true;
+    },
+    undefined,
+    () => { material.color.set(fallbackColor); } // 로딩 실패 시 단색 폴백
+  );
+}
+
+// ───────────────────────── 태양 ─────────────────────────
+const sunMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+loadTex('sunmap.jpg', sunMat, '#ffae42');
+const sun = new THREE.Mesh(new THREE.SphereGeometry(6, 48, 48), sunMat);
+sun.userData.info = SUN_INFO;
+sun.userData.focusObj = sun;
+sun.userData.focusDist = 22;
+scene.add(sun);
+
+// 태양 글로우 (캔버스 라디얼 그라데이션 스프라이트)
+function makeGlowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  g.addColorStop(0, 'rgba(255, 230, 170, 0.85)');
+  g.addColorStop(0.35, 'rgba(255, 160, 60, 0.35)');
+  g.addColorStop(1, 'rgba(255, 120, 30, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: makeGlowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true
+}));
+glow.scale.setScalar(30);
+sun.add(glow);
+
+// ───────────────────────── 행성 생성 ─────────────────────────
+const planetObjs = [];
+const clickTargets = [sun];
+const orbitLines = [];
+const labelObjs = [];
+
+function makeLabel(text, y) {
+  const div = document.createElement('div');
+  div.className = 'planet-label';
+  div.textContent = text;
+  const label = new CSS2DObject(div);
+  label.position.set(0, y, 0);
+  labelObjs.push(label);
+  return label;
+}
+
+// 태양 라벨
+sun.add(makeLabel('태양', 8));
+
+for (let i = 0; i < PLANETS.length; i++) {
+  const data = PLANETS[i];
+
+  const group = new THREE.Group();              // 궤도 위 위치 담당
+  const tiltGroup = new THREE.Group();          // 자전축 기울기 담당
+  tiltGroup.rotation.z = THREE.MathUtils.degToRad(data.tilt);
+  group.add(tiltGroup);
+
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+  loadTex(data.tex, mat, data.fallback);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(data.radius, 40, 40), mat);
+  tiltGroup.add(mesh);
+
+  mesh.userData.info = data;
+  mesh.userData.focusObj = group;
+  mesh.userData.focusDist = data.radius * 6 + 2;
+  clickTargets.push(mesh);
+
+  // 토성 고리 — RingGeometry UV를 반지름 기반으로 재매핑해야 줄무늬가 동심원으로 나옴
+  if (data.hasRing) {
+    const inner = data.radius * 1.35, outer = data.radius * 2.05;
+    const ringGeo = new THREE.RingGeometry(inner, outer, 128);
+    const pos = ringGeo.attributes.position, uv = ringGeo.attributes.uv;
+    const v3 = new THREE.Vector3();
+    for (let j = 0; j < pos.count; j++) {
+      v3.fromBufferAttribute(pos, j);
+      uv.setXY(j, (v3.length() - inner) / (outer - inner), 0.5);
+    }
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.92
+    });
+    loadTex('saturnringcolor.jpg', ringMat, '#b8a87f');
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    tiltGroup.add(ring);
+  }
+
+  // 지구의 달
+  if (data.name === 'Earth') {
+    const moonPivot = new THREE.Group();
+    tiltGroup.add(moonPivot);
+    const moonMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+    loadTex('moonmap1k.jpg', moonMat, '#aaaaaa');
+    const moon = new THREE.Mesh(new THREE.SphereGeometry(0.33, 24, 24), moonMat);
+    moon.position.x = 2.5;
+    moonPivot.add(moon);
+    moon.userData.info = MOON_INFO;
+    moon.userData.focusObj = moon;
+    moon.userData.focusDist = 4;
+    clickTargets.push(moon);
+    data._moonPivot = moonPivot;
+  }
+
+  group.add(makeLabel(data.korName, data.radius * 1.5 + 0.8));
+
+  // 궤도선
+  const segs = 160;
+  const orbitPts = [];
+  for (let j = 0; j <= segs; j++) {
+    const a = (j / segs) * TWO_PI;
+    orbitPts.push(new THREE.Vector3(Math.cos(a) * data.orbitRadius, 0, Math.sin(a) * data.orbitRadius));
+  }
+  const orbit = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(orbitPts),
+    new THREE.LineBasicMaterial({ color: 0x5a6a9a, transparent: true, opacity: 0.3 })
+  );
+  orbitLines.push(orbit);
+  scene.add(orbit);
+
+  scene.add(group);
+  planetObjs.push({ data, group, tiltGroup, mesh, phase: i * 2.39996 }); // 황금각으로 초기 위상 분산
+}
+
+// ───────────────────────── 배경 별밭 ─────────────────────────
+{
+  const N = 3000;
+  const positions = new Float32Array(N * 3);
+  const colors = new Float32Array(N * 3);
+  const palette = [new THREE.Color('#ffffff'), new THREE.Color('#cdd6ff'), new THREE.Color('#ffe9c4')];
+  for (let i = 0; i < N; i++) {
+    const dir = new THREE.Vector3().randomDirection();
+    const r = 400 + Math.random() * 400;
+    positions.set([dir.x * r, dir.y * r, dir.z * r], i * 3);
+    const c = palette[Math.floor(Math.random() * palette.length)];
+    const b = 0.55 + Math.random() * 0.45;
+    colors.set([c.r * b, c.g * b, c.b * b], i * 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const stars = new THREE.Points(geo, new THREE.PointsMaterial({
+    size: 1.6, sizeAttenuation: false, vertexColors: true,
+    transparent: true, opacity: 0.9, depthWrite: false
+  }));
+  scene.add(stars);
+}
+
+// ───────────────────────── 클릭 → 정보 패널 + 팔로우 ─────────────────────────
+const raycaster = new THREE.Raycaster();
+const panel = document.getElementById('info-panel');
+let followObj = null;
+let flyIn = false;
+let followDist = 20;
+const tmpVec = new THREE.Vector3();
+
+function showPanel(info) {
+  document.getElementById('ip-name').textContent = info.korName;
+  document.getElementById('ip-eng').textContent = info.name;
+  document.getElementById('ip-diameter').textContent = info.diameter;
+  document.getElementById('ip-dist-label').textContent = info.distLabel || '태양까지 거리';
+  document.getElementById('ip-dist').textContent = info.dist;
+  document.getElementById('ip-orbit').textContent = info.orbitTxt;
+  document.getElementById('ip-rot').textContent = info.rotTxt;
+  document.getElementById('ip-fact').textContent = '💡 ' + info.fact;
+  panel.classList.add('open');
+}
+
+function deselect() {
+  followObj = null;
+  flyIn = false;
+  panel.classList.remove('open');
+}
+
+let downX = 0, downY = 0;
+renderer.domElement.addEventListener('pointerdown', e => { downX = e.clientX; downY = e.clientY; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return; // 드래그는 무시
+  const ndc = new THREE.Vector2(
+    (e.clientX / window.innerWidth) * 2 - 1,
+    -(e.clientY / window.innerHeight) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(clickTargets, false);
+  if (hits.length > 0) {
+    const obj = hits[0].object;
+    followObj = obj.userData.focusObj;
+    followDist = obj.userData.focusDist;
+    flyIn = true;
+    showPanel(obj.userData.info);
+  } else {
+    deselect();
+  }
+});
+window.addEventListener('keydown', e => { if (e.key === 'Escape') deselect(); });
+controls.addEventListener('start', () => { flyIn = false; }); // 사용자가 조작하면 자동 줌인 중단
+
+// ───────────────────────── GUI ─────────────────────────
+const settings = { timeScale: 5, paused: false, orbits: true, labels: true, light: 1.7 };
+const gui = new GUI({ title: '⚙️ 설정' });
+gui.add(settings, 'timeScale', 0, 50, 0.5).name('시간 배속 (일/초)');
+gui.add(settings, 'paused').name('일시정지');
+gui.add(settings, 'orbits').name('궤도선').onChange(v => orbitLines.forEach(l => (l.visible = v)));
+gui.add(settings, 'labels').name('이름 라벨').onChange(v => labelObjs.forEach(l => (l.visible = v)));
+gui.add(settings, 'light', 0, 4, 0.1).name('태양광 세기').onChange(v => (sunLight.intensity = v));
+
+// ───────────────────────── 리사이즈 ─────────────────────────
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  labelRenderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ───────────────────────── 애니메이션 루프 ─────────────────────────
+const clock = new THREE.Clock();
+let simDays = 0;
+
+function tick() {
+  requestAnimationFrame(tick);
+  const delta = Math.min(clock.getDelta(), 0.1);
+  if (!settings.paused) simDays += delta * settings.timeScale;
+
+  for (const p of planetObjs) {
+    const a = p.phase + (simDays * TWO_PI) / p.data.orbitPeriod;
+    p.group.position.set(Math.cos(a) * p.data.orbitRadius, 0, Math.sin(a) * p.data.orbitRadius);
+    p.mesh.rotation.y = (simDays * TWO_PI / p.data.rotationPeriod) * ROT_SLOW;
+    if (p.data._moonPivot) p.data._moonPivot.rotation.y = (simDays * TWO_PI) / 27.3;
+  }
+  sun.rotation.y = (simDays * TWO_PI / 27) * ROT_SLOW;
+
+  // 팔로우 모드: 타깃을 선택 천체로 부드럽게 이동
+  if (followObj) {
+    followObj.getWorldPosition(tmpVec);
+    controls.target.lerp(tmpVec, 0.08);
+    if (flyIn) {
+      const dir = camera.position.clone().sub(tmpVec).normalize();
+      const desired = tmpVec.clone().add(dir.multiplyScalar(followDist));
+      camera.position.lerp(desired, 0.06);
+      if (camera.position.distanceTo(desired) < 0.4) flyIn = false;
+    }
+  } else {
+    controls.target.lerp(tmpVec.set(0, 0, 0), 0.06);
+  }
+
+  controls.update();
+  renderer.render(scene, camera);
+  labelRenderer.render(scene, camera);
+}
+tick();
+</script>
+</body>
+</html>
